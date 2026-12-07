@@ -32,11 +32,121 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
 
   bool _isUpdating = false;
 
+  /// Event types ('knocked' | 'answered' | 'signed_up') the current user can
+  /// undo on this house: their own taps from today (New York time).
+  Set<String> _undoableTypes = {};
+
+  static const Map<String, String> _eventLabels = {
+    'knocked': 'Knocked',
+    'answered': 'Answered',
+    'signed_up': 'Signed up',
+  };
+
   @override
   void initState() {
     super.initState();
     _houseFuture = _loadHouse();
     _eventsFuture = _loadEvents();
+    _refreshUndoable();
+  }
+
+  Future<void> _refreshUndoable() async {
+    try {
+      final data = await _supabase.rpc(
+        'get_undoable_house_event_types',
+        params: {'p_address': widget.address},
+      );
+      final types = (data as List<dynamic>).map((e) => e.toString()).toSet();
+      if (mounted) setState(() => _undoableTypes = types);
+    } catch (e) {
+      // Undo is optional; never break the page if the lookup fails.
+      debugPrint('Could not load undoable statuses: $e');
+      if (mounted) setState(() => _undoableTypes = {});
+    }
+  }
+
+  void _reloadAll() {
+    setState(() {
+      _houseFuture = _loadHouse();
+      _eventsFuture = _loadEvents();
+    });
+    _refreshUndoable();
+  }
+
+  Future<void> _undoStatus(
+    String eventType, {
+    ScaffoldMessengerState? messenger,
+  }) async {
+    final label = _eventLabels[eventType] ?? eventType;
+    final scaffold = messenger ?? ScaffoldMessenger.of(context);
+
+    if (mounted) setState(() => _isUpdating = true);
+    try {
+      await _supabase.rpc(
+        'undo_house_event',
+        params: {'p_address': widget.address, 'p_event_type': eventType},
+      );
+      if (mounted) _reloadAll();
+      scaffold.hideCurrentSnackBar();
+      scaffold.showSnackBar(SnackBar(content: Text('Undid "$label".')));
+    } on PostgrestException catch (e) {
+      scaffold.showSnackBar(
+        SnackBar(content: Text('Could not undo: ${e.message}')),
+      );
+      if (mounted) _refreshUndoable();
+    } catch (e) {
+      scaffold.showSnackBar(SnackBar(content: Text('Could not undo: $e')));
+    } finally {
+      if (mounted) setState(() => _isUpdating = false);
+    }
+  }
+
+  Future<void> _confirmUndo(String eventType) async {
+    final label = _eventLabels[eventType] ?? eventType;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Undo "$label"?'),
+        content: const Text(
+          'This removes your most recent tap of this status on this house.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Undo'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) await _undoStatus(eventType);
+  }
+
+  Widget _statusRow(String eventType, bool value) {
+    final label = _eventLabels[eventType] ?? eventType;
+    final canUndo = _undoableTypes.contains(eventType) && !_isUpdating;
+    return Row(
+      children: [
+        Text('$label: ${value ? "Yes" : "No"}'),
+        if (canUndo) ...[
+          const SizedBox(width: 8),
+          TextButton.icon(
+            onPressed: () => _confirmUndo(eventType),
+            icon: const Icon(Icons.undo, size: 16),
+            label: const Text('Undo'),
+            style: TextButton.styleFrom(
+              foregroundColor: kChsPrimary,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              minimumSize: const Size(0, 32),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+          ),
+        ],
+      ],
+    );
   }
 
   Future<void> _goBack() async {
@@ -241,14 +351,22 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
       });
 
       // 3) Refresh UI
-      setState(() {
-        _houseFuture = _loadHouse();
-        _eventsFuture = _loadEvents();
-      });
+      if (!mounted) return;
+      _reloadAll();
 
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Status updated.')));
+      final label = _eventLabels[eventType] ?? eventType;
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Marked "$label".'),
+          duration: const Duration(seconds: 8),
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () => _undoStatus(eventType, messenger: messenger),
+          ),
+        ),
+      );
     } catch (e) {
       ScaffoldMessenger.of(
         context,
@@ -431,9 +549,9 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
                 const SizedBox(height: 16),
 
                 // Current status snapshot
-                Text('Knocked: ${knocked ? "Yes" : "No"}'),
-                Text('Answered: ${answered ? "Yes" : "No"}'),
-                Text('Signed up: ${signedUp ? "Yes" : "No"}'),
+                _statusRow('knocked', knocked),
+                _statusRow('answered', answered),
+                _statusRow('signed_up', signedUp),
                 const SizedBox(height: 24),
 
                 // Buttons / updating state
