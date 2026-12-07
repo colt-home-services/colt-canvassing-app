@@ -41,6 +41,13 @@ canvassers and managers and is currently deployed as a Flutter Web app.
 - Each status update:
   - Updates snapshot fields on the `houses` table
   - Inserts a historical record into `house_events`
+- Undo for status taps (Undo on the confirmation snackbar, or next to each
+  status line):
+  - Only your own taps, only from the current New York work date
+  - Removes the `house_events` row (copied to `house_events_undone` for
+    auditing) and recomputes the `houses` snapshot from the remaining events
+- Hyde Park appears as its own town: the canvassing RPCs treat `HYDE PARK` as
+  `BOSTON` limited to ZIP `02136` (the houses themselves stay under `BOSTON`)
 - Dashboards:
   - Canvasser dashboard (personal stats and paid time)
   - Manager dashboard (team stats and drilldowns)
@@ -123,6 +130,12 @@ Relevant folders under `lib/`:
 - `event_type` (text: `knocked`, `answered`, `signed_up`)
 - `notes` (text, nullable)
 
+#### `house_events_undone`
+
+- Copy of every `house_events` row removed by `undo_house_event`, plus
+  `undone_at` / `undone_by`
+- Readable by managers only (RLS)
+
 #### `profiles`
 
 - `user_id` (uuid)
@@ -160,6 +173,10 @@ Business logic for payroll and metrics lives in SQL views to keep Flutter UI sim
 - `get_houses_for_street`
   - Used by Houses page
   - Loads houses for selected street
+- `get_unique_towns` / `get_streets_for_town` / `get_houses_for_street` all
+  map the virtual town `HYDE PARK` to `BOSTON` + ZIP `02136`
+- `get_undoable_house_event_types` / `undo_house_event`
+  - Used by the house details page Undo controls
 - `clock_in` / `clock_out`
   - Called by the canvasser clock card
 - `manager_update_shift`
